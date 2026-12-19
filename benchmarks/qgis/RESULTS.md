@@ -16,9 +16,13 @@ QGIS x ArcGIS Pro comparisons, adapted ([where each one comes from](README.md#wh
 - **Start-up dominates small jobs in QGIS.** A fresh QGIS process spends about 1.1–1.2 s before
   any work; `rustgis-cli` about 0.04 s. Run as commands, RustGIS is 2–34x faster on the jobs
   QGIS finishes in under 3 s, drawing aside (1.0–1.1x).
-- **RustGIS uses less memory on 23 of the 24 tests**, 14–74% of QGIS's peak (QGIS's floor is
-  about 370–410 MiB). The exception is **Buffer on 1 million points: 2.4 GiB against 450 MiB**,
-  because RustGIS holds the whole output before writing it, while QGIS writes as it goes.
+- **RustGIS uses less memory on 23 of the 24 tests at this scale**, 14–74% of QGIS's peak. This
+  mostly reflects QGIS's floor of about 370–410 MiB, which dominates jobs of 100k features. The
+  exception is **Buffer on 1 million points: 2.4 GiB against 450 MiB**, because RustGIS holds the
+  whole output before writing it, while QGIS writes as it goes. **On large real data the picture
+  reverses:** on 3.2 M building footprints, Intersect peaks at 4.6 GB in RustGIS against 483 MB in
+  QGIS (Mavrick-F, [discussion #4718](https://github.com/opengeos/RustGIS/discussions/4718)); the
+  memory work planned in [RustGIS#4678](https://github.com/opengeos/RustGIS/issues/4678) is for that.
 - **Where QGIS is ahead:**
   - **Clip of 642k contour lines** (Don Meltz's "clipping contest"): 20.4 s against 5.7 s, with 67 s
     of CPU against 7 s. Cause found and fixed on this branch, see [below](#clip-on-lines-after-the-fix):
@@ -29,9 +33,11 @@ QGIS x ArcGIS Pro comparisons, adapted ([where each one comes from](README.md#wh
     on two cores QGIS is slightly ahead (1.05 s against 1.17 s), as it is on Reproject of 100k
     parcels (1.56 s against 1.65 s).
 - **Results agree.** Buffer, Convex Hull, Intersect, Dissolve, Reproject, Count Points, Zonal
-  Statistics and IDW give the same features, areas and field sums. Union and Clip give the same
-  area or length in a different number of features. **Contour lines differ**: RustGIS's are
-  3.9% shorter and 23% more numerous than GDAL's at every level, which is worth a look.
+  Statistics and IDW give the same features, areas and field sums. Clip gives the same length in
+  3 fewer features. **Union** gives the same area; QGIS's 3,028 extra features are zero-area
+  slivers along the hexagon edges (0.00006 m² in total, floating-point leftovers), and without
+  them both give the same 34,106 pieces. **Contour lines differ by method**: RustGIS's are 3.9%
+  shorter and 23% more numerous than GDAL's, explained [below](#why-the-contour-lines-differ).
 
 ## Findings for the RustGIS roadmap
 
@@ -49,13 +55,17 @@ performance gaps": over twice the fastest comparable time and over a second lost
    1 M points it holds 2.4 GiB. Chunked and parallel writing (#4678) would close this.
 3. **Drawing to an image** is 2.8x QGIS's *Convert map to raster* on 100k polygons (1.8 s, of
    which reading the GeoPackage is about 0.5 s).
-4. **Contour lines** are 1.4x slower than GDAL's and don't match its lengths (see above).
+4. **Contour lines** are 1.4x slower than GDAL's here (about 1.7x `gdal_contour` in Mavrick-F's
+   measurements). The difference in lengths is a difference of method, not an error
+   ([below](#why-the-contour-lines-differ)).
 5. **Slope** uses about three times the CPU of QGIS's native Slope for the same elapsed time on
    four cores.
 
 ## Clip on lines after the fix
 
-Same test, same data and output (`results/after-line-clip-*`); only the line fast path added (`crates/analysis/src/tools.rs`,
+Same test, same data and output (`results/after-line-clip-*`); only the line fast path added
+(commit `ba4836c` on this branch, measured as `3722b91` plus that change, which is why the
+results files record `3722b91`; `crates/analysis/src/tools.rs`,
 `line_to_place` and `line_kept_whole`). The output has the same 218,979 features, total length,
 vertex count, field sums and extent as before.
 
@@ -66,6 +76,21 @@ vertex count, field sums and extent as before.
 
 The rest of RustGIS's time is reading the 642k lines (about 4 s) and the lines that do cross
 the mask's edge.
+
+## Why the contour lines differ
+
+Mavrick-F traced the difference on this data
+([discussion #4718](https://github.com/opengeos/RustGIS/discussions/4718)):
+
+- **Saddle squares.** Where the four cells around a square alternate above and below a level, GDAL
+  always joins the corners the same way, whatever the values (its source calls the choice
+  arbitrary). RustGIS decides by the average of the four cells, which follows the surface. With
+  1.5 m of noise on a 20 m interval, this DEM has about 180,000 such squares, which accounts for
+  the extra short rings and the 3.9% difference in length.
+- **Raster edge.** RustGIS stops lines at the last cell centre, where the data ends; GDAL carries
+  them on to the raster's edge.
+
+The speed gap is real and is tracked in RustGIS#4678.
 
 ## All results
 
