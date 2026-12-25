@@ -4496,7 +4496,22 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
             None => g.label_point().and_then(|c| to.point(c)),
         },
     };
-    for (r, ft) in ds.features.rows().enumerate() {
+    // The rows the tools read: the selection, else every row, cut by the definition query (#5693).
+    let layer = s.layer_id(p).ok().and_then(|id| s.map().layer(id)).ok_or("no such layer")?;
+    let resolved = layer.resolve_rows(ds, rustgis_map::rows::Policy::SelectionAndQuery, None)?;
+    let rows = match resolved.rows {
+        rustgis_map::rows::Rows::All => (0..ds.features.len()).collect(),
+        rustgis_map::rows::Rows::Subset(rows) if rows.is_empty() && !ds.features.is_empty() => {
+            return Err(format!("{}: its definition query hides every feature the tool would read", ds.name));
+        }
+        rustgis_map::rows::Rows::Subset(rows) => rows,
+    };
+    let query_notice = resolved.query_error.and_then(|error| {
+        use crate::notice_text::NoticeText;
+        let detail = NoticeText::format("{layer}: {error}", [("layer", ds.name.clone().into()), ("error", error.into())]);
+        NoticeText::unreadable_queries(1, vec![detail])
+    });
+    for (r, ft) in rows.into_iter().filter_map(|r| Some((r, ds.features.row(r)?))) {
         let Some(c) = ft.geometry().and_then(place).filter(|c| c.is_finite()) else {
             no_point += 1;
             continue;
@@ -4620,7 +4635,8 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
         let mut r = rasterops::idw(&pts, &e, cell, power, neighbors, &name, crs).map_err(left_out)?;
         r.lost.extend(cut.map(|n| rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedCells, n)));
         let m = made(r, None)?;
-        if no_point == 0
+        if query_notice.is_none()
+            && no_point == 0
             && no_value == 0
             && beyond_note.is_none()
             && crs_note.is_none()
@@ -4631,6 +4647,9 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
             return Ok(m);
         }
         let then: Then = Box::new(move |s: &mut Session, v: &mut Value| {
+            if let Some(notice) = query_notice {
+                s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, notice);
+            }
             let mut why = Vec::new();
             if no_point > 0 {
                 why.push(format!("{no_point} with no geometry or no usable point"));

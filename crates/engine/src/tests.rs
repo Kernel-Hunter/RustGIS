@@ -55938,3 +55938,54 @@ fn the_getting_started_edit_and_save_walkthrough_keeps_the_edits_in_the_saved_pr
     assert!(saved.iter().any(|n| n == "Paris (capital)") && !saved.iter().any(|n| n == "Paris"), "the changed name is saved");
     assert!(!saved.iter().any(|n| n == "Tokyo"), "the deleted city is gone from the saved project");
 }
+
+/// The Geostatistical Wizard reads the rows of a layer that the tools read (#5693): its selection,
+/// else every row, cut by its definition query.
+#[test]
+fn the_geostatistical_wizard_reads_the_rows_the_layer_shows() {
+    use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+    use rustgis_geom::Coord;
+    let wells = |depths: &[f64]| {
+        let mut s = world();
+        let mut ds = Dataset::new("wells", GeometryType::Point, vec![Field::new("depth", FieldType::Double)]);
+        for &depth in depths {
+            // Each depth its own place, so the rows read show in the surface's extent.
+            let at = Coord::new(-90.0 + depth / 100.0, 35.0 + depth * depth / 10_000.0);
+            ds.push(Some(Geometry::Point(at)), vec![V::Float(depth)]);
+        }
+        crate::cmd::layer::add_dataset(&mut s, ds);
+        s
+    };
+    let surface = |s: &mut Session| {
+        let v = s.run("analysis.interpolate", &json!({"layer": "wells", "field": "depth", "cellSize": 0.01}))?;
+        let l = s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap();
+        let r = l.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
+        Ok::<_, String>((r.width, r.height, r.transform))
+    };
+    let of = |depths: &[f64]| surface(&mut wells(depths)).unwrap();
+    let narrowed = |query: Option<&str>, select: Option<&str>| {
+        let mut s = wells(&[10.0, 20.0, 30.0, 40.0]);
+        if let Some(clause) = query {
+            s.run("layer.definitionQuery", &json!({"layer": "wells", "where": clause})).unwrap();
+        }
+        if let Some(clause) = select {
+            s.run("select.byAttributes", &json!({"layer": "wells", "where": clause})).unwrap();
+        }
+        surface(&mut s)
+    };
+    assert_ne!(of(&[10.0, 20.0]), of(&[10.0, 20.0, 30.0, 40.0]));
+    assert_eq!(narrowed(Some("depth < 25"), None).unwrap(), of(&[10.0, 20.0]));
+    assert_eq!(narrowed(None, Some("depth > 15")).unwrap(), of(&[20.0, 30.0, 40.0]));
+    // A selection is cut to the rows the query keeps.
+    assert_eq!(narrowed(Some("depth < 35"), Some("depth > 15")).unwrap(), of(&[20.0, 30.0]));
+    let e = narrowed(Some("depth > 100"), None).unwrap_err();
+    assert!(e.contains("wells: its definition query hides every feature"), "{e}");
+    // A query that can't be read is left aside, and said.
+    let mut s = wells(&[10.0, 20.0]);
+    let id = s.map().layer_by_name("wells").unwrap().id;
+    s.map_mut().layer_mut(id).unwrap().definition_query = Some("nothing_like_it = 1".into());
+    let mark = s.notice_mark();
+    assert_eq!(surface(&mut s).unwrap(), of(&[10.0, 20.0]));
+    let notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert!(notices.iter().any(|n| n.contains("unreadable definition query")), "{notices:?}");
+}
