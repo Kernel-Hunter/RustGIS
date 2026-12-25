@@ -56099,18 +56099,37 @@ fn the_geostatistical_wizard_reads_the_rows_the_layer_shows() {
         surface(&mut s)
     };
     assert_ne!(of(&[10.0, 20.0]), of(&[10.0, 20.0, 30.0, 40.0]));
-    assert_eq!(narrowed(Some("depth < 25"), None).unwrap(), of(&[10.0, 20.0]));
+    // Clean input produces no AssumedNoQuery loss notice.
+    let mut clean = wells(&[10.0, 20.0, 30.0, 40.0]);
+    clean.run("layer.definitionQuery", &json!({"layer": "wells", "where": "depth < 25"})).unwrap();
+    let clean_mark = clean.notice_mark();
+    assert_eq!(surface(&mut clean).unwrap(), of(&[10.0, 20.0]));
+    assert!(
+        clean.notices_since(clean_mark).iter().all(|n| n.loss != Some(rustgis_data::loss::LossCode::AssumedNoQuery)),
+        "clean query must not emit AssumedNoQuery"
+    );
     assert_eq!(narrowed(None, Some("depth > 15")).unwrap(), of(&[20.0, 30.0, 40.0]));
     // A selection is cut to the rows the query keeps.
     assert_eq!(narrowed(Some("depth < 35"), Some("depth > 15")).unwrap(), of(&[20.0, 30.0]));
     let e = narrowed(Some("depth > 100"), None).unwrap_err();
     assert!(e.contains("wells: its definition query hides every feature"), "{e}");
-    // A query that can't be read is left aside, and said.
+    // A definition query applied after a selection that hides every selected feature is refused.
+    let mut hidden_sel = wells(&[10.0, 20.0, 30.0, 40.0]);
+    hidden_sel.run("select.byAttributes", &json!({"layer": "wells", "where": "depth > 25"})).unwrap();
+    hidden_sel.run("layer.definitionQuery", &json!({"layer": "wells", "where": "depth < 15"})).unwrap();
+    let e = surface(&mut hidden_sel).unwrap_err();
+    assert!(e.contains("wells: its definition query hides every feature"), "{e}");
+    // A query that can't be read is left aside, and said with LossCode::AssumedNoQuery.
     let mut s = wells(&[10.0, 20.0]);
     let id = s.map().layer_by_name("wells").unwrap().id;
     s.map_mut().layer_mut(id).unwrap().definition_query = Some("nothing_like_it = 1".into());
     let mark = s.notice_mark();
     assert_eq!(surface(&mut s).unwrap(), of(&[10.0, 20.0]));
-    let notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
-    assert!(notices.iter().any(|n| n.contains("unreadable definition query")), "{notices:?}");
+    let notices = s.notices_since(mark);
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.loss == Some(rustgis_data::loss::LossCode::AssumedNoQuery) && n.text.contains("unreadable definition query")),
+        "{notices:?}"
+    );
 }
