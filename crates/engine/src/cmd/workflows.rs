@@ -4604,7 +4604,7 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
             let Some(ft) = dataset.features.row(r) else {
                 continue;
             };
-            let Some(c) = ft.geometry().and_then(&place).filter(|c| c.is_finite()) else {
+            let Some(c) = ft.geometry().and_then(place).filter(|c| c.is_finite()) else {
                 no_point += 1;
                 continue;
             };

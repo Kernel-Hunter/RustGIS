@@ -56085,7 +56085,7 @@ fn the_geostatistical_wizard_reads_the_rows_the_layer_shows() {
         let v = s.run("analysis.interpolate", &json!({"layer": "wells", "field": "depth", "cellSize": 0.01}))?;
         let l = s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap();
         let r = l.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
-        Ok::<_, String>((r.width, r.height, r.transform))
+        Ok::<_, String>((r.width, r.height, r.transform, r.bands[0].data.clone()))
     };
     let of = |depths: &[f64]| surface(&mut wells(depths)).unwrap();
     let narrowed = |query: Option<&str>, select: Option<&str>| {
@@ -56108,7 +56108,14 @@ fn the_geostatistical_wizard_reads_the_rows_the_layer_shows() {
         clean.notices_since(clean_mark).iter().all(|n| n.loss != Some(rustgis_data::loss::LossCode::AssumedNoQuery)),
         "clean query must not emit AssumedNoQuery"
     );
-    assert_eq!(narrowed(None, Some("depth > 15")).unwrap(), of(&[20.0, 30.0, 40.0]));
+    let selected = narrowed(None, Some("depth > 15")).unwrap();
+    assert_eq!(selected, of(&[20.0, 30.0, 40.0]));
+    // Independently check the interpolated values so a bug dropping the third selected point
+    // (depth 40) from both sides cannot pass.
+    let min_val = selected.3.iter().copied().filter(|v| v.is_finite()).fold(f32::INFINITY, f32::min);
+    let max_val = selected.3.iter().copied().filter(|v| v.is_finite()).fold(f32::NEG_INFINITY, f32::max);
+    assert!(min_val > 18.0 && min_val < 22.0, "selected min should reflect depth 20, not 10: {min_val}");
+    assert!(max_val > 38.0 && max_val < 42.0, "selected max should reflect depth 40: {max_val}");
     // A selection is cut to the rows the query keeps.
     assert_eq!(narrowed(Some("depth < 35"), Some("depth > 15")).unwrap(), of(&[20.0, 30.0]));
     let e = narrowed(Some("depth > 100"), None).unwrap_err();
